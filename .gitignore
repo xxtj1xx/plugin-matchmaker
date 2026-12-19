@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# Development notes, not part of the published plugin.
+NOTES.md
+screenshots/

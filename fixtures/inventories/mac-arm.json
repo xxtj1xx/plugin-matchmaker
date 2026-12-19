@@ -1,0 +1,44 @@
+{
+ "cpu": {
+  "arch": "aarch64",
+  "vendor": "apple",
+  "model": "Apple Silicon"
+ },
+ "machine": {
+  "vendor": "Apple",
+  "product": "Apple MacBook Air (13-inch, M2, 2022)",
+  "family": "",
+  "form": ""
+ },
+ "ram": 17179869184,
+ "gpus": [
+  {
+   "vendor": "apple",
+   "name": "Apple (asahi)",
+   "source": "drm"
+  }
+ ],
+ "gpuKnown": true,
+ "npus": [],
+ "usb": [],
+ "bluetooth": {
+  "available": true,
+  "devices": [
+   {
+    "name": "AirPods Pro",
+    "kind": "bluetooth-audio",
+    "connected": false
+   }
+  ]
+ },
+ "inputs": {
+  "joysticks": [],
+  "pens": [],
+  "tablet_switch": false
+ },
+ "cameras": [
+  "Apple ISP Camera"
+ ],
+ "battery": true,
+ "printers": []
+}

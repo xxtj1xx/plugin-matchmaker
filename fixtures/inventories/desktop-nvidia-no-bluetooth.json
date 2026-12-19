@@ -1,0 +1,48 @@
+{
+ "cpu": {
+  "arch": "x86_64",
+  "vendor": "amd",
+  "model": "AMD Ryzen 7 7700X 8-Core Processor"
+ },
+ "machine": {
+  "vendor": "Micro-Star International Co., Ltd.",
+  "product": "MS-7E26",
+  "family": "",
+  "form": "desktop"
+ },
+ "ram": 17179869184,
+ "gpus": [
+  {
+   "vendor": "nvidia",
+   "name": "NVIDIA AD104 [GeForce RTX 4070]",
+   "source": "pci"
+  }
+ ],
+ "gpuKnown": true,
+ "npus": [],
+ "usb": [
+  {
+   "name": "Sony Corp. DualSense wireless controller (PS5)",
+   "vid": "054c",
+   "pid": "0ce6",
+   "classes": [
+    "01",
+    "03"
+   ]
+  }
+ ],
+ "bluetooth": {
+  "available": false,
+  "devices": []
+ },
+ "inputs": {
+  "joysticks": [
+   "DualSense Wireless Controller"
+  ],
+  "pens": [],
+  "tablet_switch": false
+ },
+ "cameras": [],
+ "battery": false,
+ "printers": []
+}

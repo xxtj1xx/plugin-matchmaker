@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Plugin Matchmaker
+Comment=Find store plugins that fit this computer's hardware
+Icon=@PLUGIN_DIR@/plugin-matchmaker.svg
+Exec=/usr/share/omarchy/bin/omarchy-shell shell summon io.github.xxtj1xx.plugin-matchmaker
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=Omarchy;plugins;hardware;compatibility;store;

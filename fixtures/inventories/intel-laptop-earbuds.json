@@ -1,0 +1,46 @@
+{
+ "cpu": {
+  "arch": "x86_64",
+  "vendor": "intel",
+  "model": "Intel(R) Core(TM) Ultra 5 125H"
+ },
+ "machine": {
+  "vendor": "LENOVO",
+  "product": "ThinkPad X1 Carbon Gen 12",
+  "family": "ThinkPad X1 Carbon",
+  "form": "laptop"
+ },
+ "ram": 17179869184,
+ "gpus": [
+  {
+   "vendor": "intel",
+   "name": "Intel Meteor Lake-P [Intel Arc Graphics]",
+   "source": "pci"
+  }
+ ],
+ "gpuKnown": true,
+ "npus": [
+  "intel_vpu"
+ ],
+ "usb": [],
+ "bluetooth": {
+  "available": true,
+  "devices": [
+   {
+    "name": "Galaxy Buds2 Pro",
+    "kind": "bluetooth-audio",
+    "connected": true
+   }
+  ]
+ },
+ "inputs": {
+  "joysticks": [],
+  "pens": [],
+  "tablet_switch": false
+ },
+ "cameras": [
+  "Integrated Camera"
+ ],
+ "battery": true,
+ "printers": []
+}
