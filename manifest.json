@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.xxtj1xx.plugin-matchmaker",
   "name": "Plugin Matchmaker",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "xxtj1xx",
   "license": "MIT",
   "description": "See which store plugins fit this machine's hardware and which won't run on it.",

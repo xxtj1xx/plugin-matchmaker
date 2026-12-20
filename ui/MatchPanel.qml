@@ -73,6 +73,8 @@ Item {
         if (backend.running) return
         progress = refresh ? "Fetching the store catalog…" : "Reading this machine's hardware…"
         backend.command = helper.concat([refresh ? "refresh" : "scan"])
+        backend.timedOut = false
+        if (refresh) watchdog.restart()
         backend.running = true
     }
     function openStore(row) {
@@ -97,10 +99,24 @@ Item {
                            && (!needle || (r.name + " " + r.author + " " + r.description + " " + r.why).toLowerCase().includes(needle)))
     }
 
+    Timer {
+        id: watchdog
+        interval: 60000
+        onTriggered: {
+            if (!backend.running) return
+            backend.timedOut = true
+            backend.signal(9)
+            root.progress = ""
+            root.message = "Refresh timed out"
+        }
+    }
+
     Process {
         id: backend
+        property bool timedOut: false
         stdout: SplitParser {
             onRead: line => {
+                if (backend.timedOut) return
                 let data
                 try { data = JSON.parse(line) } catch (e) { return }
                 if (data.hardware) {
@@ -118,7 +134,8 @@ Item {
             }
         }
         onExited: code => {
-            if (code) root.progress = "Matchmaker backend failed (exit " + code + ")"
+            watchdog.stop()
+            if (code && !backend.timedOut) root.progress = "Matchmaker backend failed (exit " + code + ")"
         }
     }
 

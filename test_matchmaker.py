@@ -304,6 +304,32 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.fetch(opener=lambda req, timeout: Big(b'{"plugins":[]}' + b" " * 200))
 
+    def test_dripping_response_times_out(self):
+        now = 0
+
+        class Drip(io.BytesIO):
+            def read(self, size):
+                nonlocal now
+                now += 10
+                return super().read(1)
+
+        with patch("store.time.monotonic", side_effect=lambda: now):
+            with self.assertRaisesRegex(TimeoutError, "timed out"):
+                store.fetch(opener=lambda req, timeout: Drip(b'{"plugins":[]}'))
+        self.assertEqual(now, 60)
+
+    def test_oversized_cache_is_missing(self):
+        store.save(self.cache, dict(schema=store.SCHEMA, fetched=1, plugins=[]))
+        with patch.object(store, "MAX_BYTES", self.cache.stat().st_size - 1), patch("store.json.loads") as decode:
+            self.assertIsNone(store.load(self.cache))
+            decode.assert_not_called()
+
+    def test_cached_records_are_capped(self):
+        plugins = [dict(id=str(i), name="Plugin") for i in range(4)]
+        store.save(self.cache, dict(schema=store.SCHEMA, fetched=1, plugins=plugins))
+        with patch.object(store, "MAX_PLUGINS", 3):
+            self.assertEqual([p["id"] for p in store.load(self.cache)["plugins"]], ["0", "1", "2"])
+
     def test_only_the_store_url_is_requested(self):
         seen = []
 

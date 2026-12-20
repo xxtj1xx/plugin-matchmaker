@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import time
 from urllib.request import Request, urlopen
 
 CATALOG_URL = "https://plugins.omarchy.org/catalog.json"
 STORE_PAGE = "https://plugins.omarchy.org/plugin.html?id="
+FETCH_TIMEOUT = 60
 MAX_BYTES = 48 << 20
 MAX_PLUGINS = 20000
 SCHEMA = 1
@@ -31,7 +33,11 @@ def save(path, obj):
 
 def read(path, default=None):
     try:
-        return json.loads(path.read_bytes())
+        with path.open("rb") as cache:
+            if os.fstat(cache.fileno()).st_size > MAX_BYTES:
+                return default
+            body = cache.read(MAX_BYTES + 1)  # Bound reads even if the file grows.
+        return json.loads(body) if len(body) <= MAX_BYTES else default
     except (OSError, ValueError):
         return default
 
@@ -75,12 +81,33 @@ def parse(body):
 
 
 def fetch(url=CATALOG_URL, opener=urlopen):
-    request = Request(url, headers={"User-Agent": "plugin-matchmaker/1.0", "Accept": "application/json"})
-    with opener(request, timeout=30) as response:
-        body = response.read(MAX_BYTES + 1)
-    if len(body) > MAX_BYTES:
-        raise ValueError("Catalog larger than expected")
-    return parse(body)
+    def timed_out(*_):
+        raise TimeoutError("Catalog request timed out")
+
+    # The standalone helper runs on the main thread. Interrupt even a blocked
+    # opener or a single read that keeps receiving bytes without returning.
+    deadline = time.monotonic() + FETCH_TIMEOUT
+    previous = signal.signal(signal.SIGALRM, timed_out)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, FETCH_TIMEOUT)
+        request = Request(url, headers={"User-Agent": "plugin-matchmaker/1.0.1", "Accept": "application/json"})
+        body = bytearray()
+        with opener(request, timeout=30) as response:
+            while True:
+                if time.monotonic() >= deadline:
+                    timed_out()
+                chunk = response.read(min(65536, MAX_BYTES + 1 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > MAX_BYTES:
+                    raise ValueError("Catalog larger than expected")
+        if time.monotonic() >= deadline:
+            timed_out()
+        return parse(body)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def load(path=None):
@@ -89,7 +116,7 @@ def load(path=None):
     if (not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("plugins"), list)
             or not isinstance(data.get("fetched"), int)):
         return None
-    data["plugins"] = [p for p in map(clean, data["plugins"]) if p]
+    data["plugins"] = [p for p in map(clean, data["plugins"][:MAX_PLUGINS]) if p]
     data["stale"] = not 0 <= time.time() - data["fetched"] < STALE
     return data
 
