@@ -19,7 +19,7 @@ Item {
     readonly property string storePage: "https://plugins.omarchy.org/plugin.html?id="
     property var hw: []
     property var rows: []
-    property var counts: ({fits: 0, compatible: 0, nomatch: 0, wontrun: 0})
+    property var counts: ({fits: 0, compatible: 0, nomatch: 0, wontrun: 0, failed: 0})
     property var catalogInfo: null
     property string message: ""
     property string progress: ""
@@ -27,7 +27,62 @@ Item {
     property int section: 0
     property string category: ""
     property var categories: []
-    property bool hardwareOpen: true
+    property bool hardwareOpen: false
+    property var favorites: []
+    property var selected: []
+    property bool comparing: false
+    property bool readyOnly: false
+    property bool manualOnly: false
+    property bool alphabetical: false
+    readonly property var compared: selected.map(key => rows.find(r => r.id === key)).filter(Boolean)
+    readonly property var totals: [
+        counts.fits, counts.fits + counts.compatible + counts.nomatch, counts.wontrun, counts.failed,
+        rows.filter(r => favorites.includes(r.id)).length,
+        rows.filter(r => r.installed).length, rows.filter(r => r.upgrade).length,
+        rows.filter(r => r.change).length
+    ]
+    function toggleSave(key) {
+        if (writer.running || backend.running) return
+        writer.command = helper.concat([favorites.includes(key) ? "forget" : "save", key])
+        writer.running = true
+    }
+    function cell(row, field) {
+        switch (field) {
+        case 0: return row.name
+        case 1: return badges[row.verdict] + "\n" + row.why
+        case 2: return [row.status, row.compat].filter(Boolean).join(" · ")
+        case 3: return versionLine(row)
+        case 4: return row.category
+        case 5: return row.author
+        case 6: return row.description
+        default: return ""
+        }
+    }
+    function toggleCompare(key) {
+        if (selected.includes(key)) selected = selected.filter(k => k !== key)
+        else if (selected.length < 3) selected = selected.concat([key])
+        if (selected.length < 2) comparing = false
+    }
+    function versionLine(row) {
+        const local = row.installed ? ("Installed " + row.localVersion).trim() : ""
+        const store = row.version && row.version !== row.localVersion ? "Store " + row.version : ""
+        return [local, store, row.upgrade ? "Update available" : "",
+                row.change === "new" ? "New listing" : row.change === "updated" ? "Version changed" : ""]
+                .filter(Boolean).join("  ·  ")
+    }
+    Process {
+        id: writer
+        stdout: SplitParser {
+            onRead: line => {
+                try {
+                    const data = JSON.parse(line)
+                    if (data.favorites) root.favorites = data.favorites
+                    if (data.error) root.message = data.error
+                } catch (e) { root.message = "Could not read saved plugins" }
+            }
+        }
+        onExited: code => { if (code) root.message = "Could not save selection" }
+    }
     readonly property var popupPalette: Commons.Color.popups
     readonly property var typeface: Commons.Style.font
     readonly property var theme: ({bg: popupPalette.background, fg: popupPalette.text,
@@ -39,38 +94,44 @@ Item {
     property color warn: Qt.tint(theme.warning, Qt.rgba(fg.r, fg.g, fg.b, 0.38))
     property color muted: Qt.tint(bg, Qt.rgba(fg.r, fg.g, fg.b, 0.72))
     property color track: Qt.tint(bg, Qt.rgba(fg.r, fg.g, fg.b, 0.12))
-    readonly property var sections: ["Recommended for your gear", "All compatible", "Won't run on this machine"]
-    readonly property var badges: ({fits: "FITS YOUR GEAR", compatible: "COMPATIBLE", nomatch: "NO MATCH", wontrun: "WON'T RUN HERE"})
+    readonly property var sections: ["Recommended", "Browse", "Conflicts", "Store failures", "Saved"]
+    readonly property var badges: ({fits: "FITS YOUR GEAR", compatible: "COMPATIBLE", nomatch: "NO MATCH", wontrun: "HARDWARE CONFLICT", failed: "STORE CHECK FAILED"})
 
     function s(n) { return Commons.Style.space(n) }
     function count(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") }
-    function sectionCount(i) {
-        if (i === 0) return counts.fits
-        if (i === 1) return counts.fits + counts.compatible + counts.nomatch
-        return counts.wontrun
+    onSectionChanged: {
+        category = ""
+        readyOnly = false
+        manualOnly = false
+        comparing = false
     }
+    function sectionCount(i) { return totals[i] }
     function sectionKey(event) {
-        // Ctrl+1, Ctrl+2, Ctrl+3 switch sections.
-        if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_3) {
+        // Ctrl+1 through Ctrl+5 switch sections.
+        if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_5) {
             section = event.key - Qt.Key_1
             event.accepted = true
         }
     }
     function open(payload) {
+        message = ""
         filter.text = ""
         opened = true
         load(false)
         Qt.callLater(() => filter.forceActiveFocus())
     }
     function close() {
+        comparing = false
         opened = false
     }
     function dismiss() {
+        if (comparing) { comparing = false; return }
         if (shell) shell.hide(pluginId)
         else close()
     }
     function load(refresh) {
-        if (backend.running) return
+        if (backend.running || writer.running) return
+        if (refresh) message = ""
         progress = refresh ? "Fetching the store catalog…" : "Reading this machine's hardware…"
         backend.command = helper.concat([refresh ? "refresh" : "scan"])
         backend.timedOut = false
@@ -83,7 +144,13 @@ Item {
         if (row.url === url) Quickshell.execDetached(["xdg-open", url])
     }
     function inSection(r) {
-        return section === 0 ? r.verdict === "fits" : section === 1 ? r.verdict !== "wontrun" : r.verdict === "wontrun"
+        if (section === 0) return r.verdict === "fits"
+        if (section === 1) return r.verdict !== "wontrun" && r.verdict !== "failed"
+        if (section === 4) return favorites.includes(r.id)
+        if (section === 5) return r.installed
+        if (section === 6) return r.upgrade
+        if (section === 7) return !!r.change
+        return r.verdict === (section === 2 ? "wontrun" : "failed")
     }
     // Rows in the current section, before the category and text filters.
     readonly property var sectionRows: rows.filter(r => inSection(r))
@@ -95,13 +162,18 @@ Item {
     }
     readonly property var results: {
         const needle = filter.text.trim().toLowerCase()
-        return sectionRows.filter(r => (!category || r.category === category)
-                           && (!needle || (r.name + " " + r.author + " " + r.description + " " + r.why).toLowerCase().includes(needle)))
+        const matches = sectionRows.filter(r => (!category || r.category === category)
+            && (!readyOnly || (r.compat === "ready" && r.status === "Available" && r.verdict !== "failed"))
+            && (!manualOnly || r.status === "Manual setup")
+            && (!needle || [r.id, r.name, r.author, r.description, r.why, r.kind, ...(r.tags || [])]
+                .join(" ").toLowerCase().includes(needle)))
+        return alphabetical ? matches.sort((a,b) => a.name.localeCompare(b.name)) : matches
     }
 
     Timer {
         id: watchdog
-        interval: 60000
+        // Allow for the 60 s download deadline plus probes and matching.
+        interval: 120000
         onTriggered: {
             if (!backend.running) return
             backend.timedOut = true
@@ -121,13 +193,16 @@ Item {
                 try { data = JSON.parse(line) } catch (e) { return }
                 if (data.hardware) {
                     root.hw = data.hardware
+                    if (data.favorites) root.favorites = data.favorites
                     root.progress = "Matching against the store catalog…"
                 } else if (data.results) {
                     root.rows = data.results
+                    root.selected = root.selected.filter(key => data.results.some(row => row.id === key))
+                    if (root.selected.length < 2) root.comparing = false
                     root.categories = data.categories || []
                     root.counts = data.counts
                     root.catalogInfo = data.catalog
-                    root.message = data.message || ""
+                    root.message = data.message || (root.message === "Refresh timed out" ? root.message : "")
                     root.progress = ""
                     root.scanned = true
                 } else if (data.progress) root.progress = data.progress
@@ -135,7 +210,11 @@ Item {
         }
         onExited: code => {
             watchdog.stop()
-            if (code && !backend.timedOut) root.progress = "Matchmaker backend failed (exit " + code + ")"
+            if (backend.timedOut) {
+                Qt.callLater(() => root.load(false))
+                return
+            }
+            if (code) root.progress = "Matchmaker backend failed (exit " + code + ")"
         }
     }
 
@@ -180,8 +259,8 @@ Item {
         MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
         Rectangle {
             id: card
-            width: Math.min(parent.width - 20, root.s(720))
-            height: Math.min(parent.height - root.s(64), root.s(800))
+            width: Math.min(parent.width - 20, root.s(850))
+            height: Math.min(parent.height - root.s(64), root.s(860))
             anchors.centerIn: parent
             color: root.bg
             border.color: root.accent
@@ -193,10 +272,12 @@ Item {
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: root.s(20)
-                spacing: root.s(9)
+                visible: !root.comparing
+                spacing: root.s(8)
 
                 RowLayout {
                     Label { text: "󱐦  Plugin Matchmaker"; font.pixelSize: root.s(19); font.bold: true }
+                    Label { text: root.manifest?.version || ""; color: root.muted }
                     Label {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignRight
@@ -206,7 +287,7 @@ Item {
                               : "plugins.omarchy.org"
                         color: root.catalogInfo && root.catalogInfo.stale ? root.warn : root.muted
                     }
-                    Action { text: "↻ Refresh"; enabled: !backend.running; onClicked: root.load(true) }
+                    Action { text: "↻ Refresh"; enabled: !backend.running && !writer.running; onClicked: root.load(true) }
                     Action { text: "✕"; onClicked: root.dismiss() }
                 }
 
@@ -223,8 +304,8 @@ Item {
                         anchors.margins: root.s(12)
                         spacing: root.s(3)
                         RowLayout {
-                            Label { Layout.fillWidth: true; text: "THIS MACHINE"; font.bold: true; font.letterSpacing: 1.3; color: root.muted }
-                            Label { text: "Detected live · never leaves this computer"; color: root.muted; font.pixelSize: root.s(11) }
+                            Label { Layout.fillWidth: true; text: root.hardwareOpen || !root.hw.length ? "THIS MACHINE" : root.hw[0][1]; font.bold: true; font.letterSpacing: 1.3; color: root.muted }
+                            Label { text: "Hardware stays local"; color: root.muted; font.pixelSize: root.s(11) }
                             Action { text: root.hardwareOpen ? "Hide" : "Show"; onClicked: root.hardwareOpen = !root.hardwareOpen }
                         }
                         Repeater {
@@ -256,8 +337,39 @@ Item {
                     }
                 }
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: root.s(5)
+                    Repeater {
+                        model: ["Installed", "Updates", "Changes"]
+                        Action {
+                            required property int index
+                            required property string modelData
+                            text: modelData + "  " + root.count(root.sectionCount(5 + index))
+                            active: root.section === 5 + index
+                            onClicked: root.section = 5 + index
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        text: "Store ready"
+                        active: root.readyOnly
+                        onClicked: { root.readyOnly = !root.readyOnly; root.manualOnly = false }
+                    }
+                    Action {
+                        text: "Manual setup"
+                        active: root.manualOnly
+                        onClicked: { root.manualOnly = !root.manualOnly; root.readyOnly = false }
+                    }
+                    Action {
+                        text: root.alphabetical ? "Sort: A–Z" : "Sort: Match"
+                        onClicked: root.alphabetical = !root.alphabetical
+                    }
+                }
+
                 Flickable {
                     id: categoryBar
+                    onContentWidthChanged: contentX = 0
                     Layout.fillWidth: true
                     implicitHeight: chips.implicitHeight
                     contentWidth: chips.implicitWidth
@@ -306,7 +418,7 @@ Item {
                         selectByMouse: true
                         Keys.onEscapePressed: root.dismiss()
                         Keys.onPressed: event => root.sectionKey(event)
-                        Label { anchors.fill: parent; visible: !filter.text; text: "Filter by name, description or reason  ·  Ctrl+1/2/3 switch sections"; color: root.muted }
+                        Label { anchors.fill: parent; visible: !filter.text; text: "Search name, author, ID, tags or hardware  ·  Ctrl+1–5 switch views"; color: root.muted }
                     }
                 }
 
@@ -314,7 +426,9 @@ Item {
                     Layout.fillWidth: true
                     visible: !!text
                     color: root.muted
-                    text: root.progress || root.message
+                    text: root.progress || root.message || (root.section === 7 && root.catalogInfo ?
+                          (root.catalogInfo.hasBaseline ? "New listings and version changes since the previous refresh" :
+                          "Refresh again to compare against this catalog") : "")
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                 }
@@ -332,7 +446,11 @@ Item {
                     delegate: Column {
                         id: entry
                         required property var modelData
-                        readonly property bool blocked: modelData.verdict === "wontrun"
+                        readonly property bool blocked: modelData.verdict === "wontrun" || modelData.verdict === "failed"
+                        readonly property string storeNote: [
+                            modelData.status === "Available" || modelData.verdict === "failed" ? "" : modelData.status,
+                            modelData.compat === "needs-fixes" ? "Store reports issues" : ""
+                        ].filter(Boolean).join(" · ")
                         width: list.width - root.s(12)
                         spacing: root.s(4)
                         RowLayout {
@@ -351,6 +469,13 @@ Item {
                         }
                         Label {
                             width: parent.width
+                            text: [root.versionLine(entry.modelData), entry.storeNote].filter(Boolean).join("  ·  ")
+                            visible: !!text
+                            color: entry.storeNote ? root.warn : entry.modelData.upgrade ? root.accent : root.muted
+                            font.pixelSize: root.s(11)
+                        }
+                        Label {
+                            width: parent.width
                             text: entry.modelData.description
                             color: root.muted
                             font.pixelSize: root.s(11)
@@ -359,13 +484,26 @@ Item {
                             width: parent.width
                             Label {
                                 Layout.fillWidth: true
-                                text: (entry.blocked ? "⚠  " : entry.modelData.verdict === "fits" ? "✓  " : "")
+                                text: entry.modelData.verdict === "failed" ? "Store compatibility check failed. Hardware estimate: " + entry.modelData.why
+                                      : (entry.blocked ? "⚠  " : entry.modelData.verdict === "fits" ? "✓  " : "")
                                       + entry.modelData.why
                                 color: entry.blocked ? root.warn : root.fg
                                 wrapMode: Text.Wrap
                                 maximumLineCount: 2
                             }
-                            Action { text: "Open in store ↗"; onClicked: root.openStore(entry.modelData) }
+                            Action {
+                                active: root.favorites.includes(entry.modelData.id)
+                                text: active ? "★ Saved" : "☆ Save"
+                                enabled: !writer.running && !backend.running
+                                onClicked: root.toggleSave(entry.modelData.id)
+                            }
+                            Action {
+                                active: root.selected.includes(entry.modelData.id)
+                                enabled: active || root.selected.length < 3
+                                text: active ? "✓ Added" : "Compare"
+                                onClicked: root.toggleCompare(entry.modelData.id)
+                            }
+                            Action { text: "Store ↗"; onClicked: root.openStore(entry.modelData) }
                         }
                         Item { width: 1; height: root.s(3) }
                         Rectangle { width: parent.width; height: 1; color: root.track }
@@ -377,18 +515,120 @@ Item {
                         color: root.muted
                         text: backend.running && !root.scanned ? "Matching…"
                               : !root.catalogInfo ? "No catalog yet · press Refresh while online"
-                              : filter.text ? "Nothing matches this filter"
+                              : filter.text || root.readyOnly || root.manualOnly ? "Nothing matches these filters"
+                              : root.section === 4 ? "Save a plugin to find it here"
+                              : root.section === 5 ? "No installed plugins found in this catalog"
+                              : root.section === 6 ? "No newer stable versions detected"
+                              : root.section === 7 ? "No catalog changes to show"
                               : root.category ? "No " + root.category + " plugins in this section"
+                              : root.section === 3 ? "No failed store checks"
                               : root.section === 2 ? "Nothing in the store is known to clash with this machine"
                               : root.section === 0 ? "No plugin names hardware found on this machine" : "No plugins"
                     }
                 }
 
-                Label {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: root.count(root.results.length) + " shown" + (root.category ? " in " + root.category : "") + "  ·  Verdicts read plugin names and descriptions; the store lists no hardware requirements"
-                    color: root.muted
-                    font.pixelSize: root.s(11)
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.count(root.results.length) + " shown  ·  " + (root.selected.length ?
+                              root.selected.length + " of 3 selected" : "Estimates use store descriptions")
+                        color: root.muted
+                    }
+                    Action { visible: !!root.selected.length; text: "Clear"; onClicked: root.selected = [] }
+                    Action {
+                        text: "Compare " + root.selected.length
+                        enabled: root.compared.length >= 2
+                        active: enabled
+                        onClicked: root.comparing = true
+                    }
+                }
+            }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 2
+                visible: root.comparing
+                color: root.bg
+                MouseArea { anchors.fill: parent }
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: root.s(20)
+                    spacing: root.s(16)
+                    RowLayout {
+                        Label { text: "Compare plugins"; font.bold: true; font.pixelSize: root.s(19); Layout.fillWidth: true }
+                        Action { text: "Back"; onClicked: root.comparing = false }
+                    }
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        contentHeight: columns.implicitHeight
+                        Controls.ScrollBar.vertical: Controls.ScrollBar {}
+                        ColumnLayout {
+                            id: columns
+                            width: parent.width - root.s(12)
+                            spacing: root.s(10)
+                            Repeater {
+                                model: root.comparing ? ["", "HARDWARE", "STORE CHECK", "VERSIONS", "CATEGORY", "AUTHOR", "DESCRIPTION"] : []
+                                ColumnLayout {
+                                    id: fieldRow
+                                    required property int index
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    spacing: root.s(5)
+                                    Rectangle {
+                                        visible: fieldRow.index > 0
+                                        Layout.fillWidth: true
+                                        implicitHeight: 1
+                                        color: root.track
+                                    }
+                                    Label {
+                                        visible: fieldRow.index > 0
+                                        text: fieldRow.modelData
+                                        font.bold: true
+                                        font.letterSpacing: 1
+                                        font.pixelSize: root.s(11)
+                                        color: root.muted
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: root.s(22)
+                                        Repeater {
+                                            model: root.compared
+                                            Label {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                Layout.minimumWidth: 0
+                                                Layout.alignment: Qt.AlignTop
+                                                text: root.cell(modelData, fieldRow.index) || "Unknown"
+                                                font.bold: fieldRow.index === 0
+                                                font.pixelSize: root.s(fieldRow.index === 0 ? 16 : 12)
+                                                color: fieldRow.index === 0 ? root.accent : root.fg
+                                                wrapMode: Text.Wrap
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: root.s(22)
+                                Repeater {
+                                    model: root.compared
+                                    Flow {
+                                        id: choice
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        spacing: root.s(5)
+                                        Action { text: "Store ↗"; onClicked: root.openStore(choice.modelData) }
+                                        Action { text: "Remove"; onClicked: root.toggleCompare(choice.modelData.id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
