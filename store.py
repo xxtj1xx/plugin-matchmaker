@@ -12,6 +12,8 @@ import signal
 import time
 from urllib.request import Request, urlopen
 
+MANIFEST = json.loads(Path(__file__).with_name("manifest.json").read_text())
+PLUGIN_ID = MANIFEST["id"]
 CATALOG_URL = "https://plugins.omarchy.org/catalog.json"
 STORE_PAGE = "https://plugins.omarchy.org/plugin.html?id="
 FETCH_TIMEOUT = 60
@@ -19,7 +21,7 @@ MAX_BYTES = 48 << 20
 MAX_PLUGINS = 20000
 SCHEMA = 1
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "io.github.xxtj1xx.plugin-matchmaker"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / PLUGIN_ID
 CACHE_FILE = CACHE / "catalog.json"
 STALE = 7 * 86400
 
@@ -46,7 +48,7 @@ def text(value, size):
     if not isinstance(value, str):
         return ""
     value = re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066-\u2069]", " ", value)
-    return re.sub(r"\s+", " ", value).strip()[:size]
+    return re.sub(r"\s+", " ", value).strip()[:size].rstrip()
 
 
 def clean(entry):
@@ -63,7 +65,7 @@ def clean(entry):
                 category=text(entry.get("category"), 40), kind=text(entry.get("kind"), 40),
                 status=text(entry.get("status"), 40),
                 tags=[text(t, 30) for t in tags[:8] if isinstance(t, str)],
-                compat=text(compat.get("status"), 30) if isinstance(compat, dict) else "")
+                compat=text(compat.get("status"), 30) if isinstance(compat, dict) else text(entry.get("compat"), 30))
 
 
 def parse(body):
@@ -90,7 +92,7 @@ def fetch(url=CATALOG_URL, opener=urlopen):
     previous = signal.signal(signal.SIGALRM, timed_out)
     try:
         signal.setitimer(signal.ITIMER_REAL, FETCH_TIMEOUT)
-        request = Request(url, headers={"User-Agent": "plugin-matchmaker/1.0.1", "Accept": "application/json"})
+        request = Request(url, headers={"User-Agent": "plugin-matchmaker/" + MANIFEST["version"], "Accept": "application/json"})
         body = bytearray()
         with opener(request, timeout=30) as response:
             while True:
@@ -117,6 +119,12 @@ def load(path=None):
             or not isinstance(data.get("fetched"), int)):
         return None
     data["plugins"] = [p for p in map(clean, data["plugins"][:MAX_PLUGINS]) if p]
+    changes = data.get("changes")
+    if isinstance(changes, dict):
+        data["changes"] = {p["id"]: changes[p["id"]] for p in data["plugins"]
+                           if changes.get(p["id"]) in ("new", "updated")}
+    else:
+        data.pop("changes", None)
     data["stale"] = not 0 <= time.time() - data["fetched"] < STALE
     return data
 
@@ -126,5 +134,16 @@ def refresh(path=None, opener=urlopen):
     data = fetch(opener=opener)
     if not data["plugins"]:
         raise ValueError("The store returned an empty catalog")
+    previous = load(path)
+    if previous and previous["plugins"]:
+        versions = {p["id"]: p["version"] for p in previous["plugins"]}
+        changes = {}
+        for row in data["plugins"]:
+            key = row["id"]
+            if key not in versions:
+                changes[key] = "new"
+            elif versions[key] and row["version"] and versions[key] != row["version"]:
+                changes[key] = "updated"
+        data["changes"] = changes
     save(path or CACHE_FILE, data)
     return data

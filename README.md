@@ -1,18 +1,20 @@
-# Plugin Matchmaker
+# Plugin Matchmaker 1.3.0
 
-Plugin Matchmaker is a bar widget and panel for Omarchy 4.6. It reads this
-machine's hardware live and sorts the Omarchy plugin store into three lists:
+Find Omarchy plugins that fit your hardware, check for newer versions and compare options before opening the store. Matchmaker reads local hardware and plugin manifests. It never installs or updates plugins.
 
-- **Recommended for your gear**: plugins written for a device, brand, maker
-  or chip that is actually here, with the matched device named.
-- **All compatible**: everything not known to clash with this machine.
-- **Won't run on this machine**: plugins written for other hardware, with
-  the reason in plain words: "Needs an NVIDIA GPU. This machine has Intel
-  Arc Graphics", or "Made for Apple Silicon Macs (aarch64). This is an
-  x86_64 …".
+![Plugin Matchmaker with sample hardware, installed versions and favorites](preview.jpg)
 
-Every verdict says why. **Open in store** opens the plugin's store page.
-Nothing is installed from the panel.
+## What's new in 1.3
+
+1. **Installed and Updates** match store IDs against local manifests. Installed includes disabled plugins. Updates shows newer stable numeric versions, including versions such as 1.10 after 1.9. Unknown versions, prereleases and nonnumeric versions do not trigger update claims. An update badge says nothing about whether the store has verified that version.
+2. **Saved** keeps your favorite plugin IDs between sessions. Select Save on a listing and select Saved again to remove it. Only favorites present in the current catalog appear. Conflicts and store warnings remain visible.
+3. **Changes** shows new listings and version changes since the previous successful refresh. The first successful download establishes a baseline. A failed request leaves that baseline intact. Version changes include rollbacks.
+4. **Search and filters** cover IDs, tags, authors, descriptions, plugin kinds and hardware explanations. Combine a category with Store ready or Manual setup. Store ready requires both Available status and a ready compatibility check. Switch between match order and alphabetical order.
+5. **Compare** holds two or three selections across views. Select Compare on each listing, then use the bottom button to see hardware reasons, store checks, versions, categories, authors and descriptions side by side. Back keeps your choices. Clear resets them.
+
+## Reading the results
+
+Recommended highlights matches. Browse also includes general listings and unconfirmed devices. Conflicts covers hardware mismatches. Store failures separates failed marketplace checks, even when the hardware appears to fit. Manual setup and reported issues are shown separately from the hardware estimate.
 
 ## Install
 
@@ -37,11 +39,11 @@ optional.
 
 - Click the puzzle piece, or run
   `omarchy-shell shell toggle io.github.xxtj1xx.plugin-matchmaker`.
-  Escape, ✕ or a click outside closes it. Ctrl+1/2/3 switch sections.
+  Escape, ✕ or a click outside closes it. Ctrl+1 through Ctrl+5 switch sections.
 - **↻ Refresh** downloads the store catalog. Without a refresh the panel
   works offline from the last cached copy, marked **STALE** after a week.
   A failed refresh keeps the cached copy.
-- The filter searches names, descriptions and reasons.
+- Choose Show in the hardware summary to expand the local inventory. Store links open in your default browser.
 
 ## What it detects
 
@@ -70,7 +72,7 @@ requirement. Examples are "NVIDIA, AMD or Intel GPUs", "optional NVIDIA
 mode", "never wakes the NVIDIA GPU", "a machine you can SSH to", "works on
 aarch64 and x86_64" and "macOS-style".
 
-- **Won't run here** needs a stated requirement *and* a machine known to
+- **Hardware conflict** needs a stated requirement *and* a machine known to
   disagree: architecture, GPU maker, CPU maker or machine maker. When the
   fact can't be read here, the verdict is **No match** with "could not be
   read" instead. A plugin that builds a native Hyprland plugin is flagged on
@@ -85,6 +87,8 @@ aarch64 and x86_64" and "macOS-style".
 - **Compatible** means no hardware requirement is stated, or the hardware is
   elsewhere (an iPad, a 3D printer, a remote host).
 
+The matcher distinguishes laptop batteries from external power equipment and accessories. A virtual pointer with a joystick handler does not by itself establish gamepad support. Specific product families and models can further narrow a match.
+
 These are reading-based estimates, not guarantees. A plugin whose
 description leaves out a requirement will list as compatible.
 
@@ -97,17 +101,19 @@ description leaves out a requirement will list as compatible.
   Refresh. The response is capped at 48 MiB, validated, cut to the fields
   the matcher uses, and cached in
   `~/.cache/io.github.xxtj1xx.plugin-matchmaker/`.
+- Favorites are stored as IDs under `$XDG_STATE_HOME/io.github.xxtj1xx.plugin-matchmaker/favorites.json` (default state directory `~/.local/state`). The store cache holds public catalog fields and change labels only. Installed versions and hardware details stay in memory.
 - No accounts, no telemetry. Store text is always shown as plain text.
 
 ## Development
 
 ```sh
-python -B test_matchmaker.py
+python -B -m unittest discover
+python -B tests/panel_test.py
 python -B lint.py
 omarchy plugin validate "$PWD"
 ```
 
-The tests run offline against `fixtures/`: a catalog and four synthetic
+The Qt panel tests require qmltestrunner and use simulated shell services. The Python tests run offline against `fixtures/`: a catalog and four synthetic
 machines (an Intel laptop with and without earbuds, an NVIDIA desktop without
 Bluetooth, an Apple Silicon Mac). The lint helper runs Qt's `qmllint` with
 the shell's `Ui` and `Commons` modules under the virtual `qs` prefix.
@@ -116,7 +122,8 @@ the shell's `Ui` and `Commons` modules under the virtual `qs` prefix.
 
 1. Remove the widget from the bar, or its entry in `~/.config/omarchy/shell.json`.
 2. Delete `~/.local/share/applications/io.github.xxtj1xx.plugin-matchmaker.desktop`,
-   `~/.cache/io.github.xxtj1xx.plugin-matchmaker/` and
+   `~/.cache/io.github.xxtj1xx.plugin-matchmaker/`,
+   `~/.local/state/io.github.xxtj1xx.plugin-matchmaker/` and
    `~/.config/omarchy/plugins/io.github.xxtj1xx.plugin-matchmaker/`.
 3. Run `omarchy-shell shell rescanPlugins`.
 

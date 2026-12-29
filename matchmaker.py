@@ -5,11 +5,13 @@
 
 The hardware inventory goes to stdout for the panel and nowhere else.
 """
+from http.client import HTTPException
 import json
 import sys
 from urllib.error import URLError
 
 import inventory
+import library
 import matcher
 import store
 
@@ -46,26 +48,34 @@ def summary(inv):
 
 def scan(catalog=None, message=""):
     inv = inventory.scan()
-    emit(dict(hardware=summary(inv)))
+    emit(dict(hardware=summary(inv), favorites=library.favorites()))
     data = catalog or store.load()
     if not data:
         emit(dict(results=[], counts=dict.fromkeys(matcher.VERDICTS, 0), catalog=None,
-                  message=message or "No catalog cached yet · press Refresh while online"))
+                  message=(message + " · " if message else "") + "No catalog cached yet · press Refresh while online"))
         return
     result = matcher.match(data["plugins"], inv)
+    library.enrich(result["results"], data, library.installed())
     emit(dict(result, catalog=dict(fetched=data["fetched"], generatedAt=data.get("generatedAt", ""),
-                                   count=len(data["plugins"]), stale=bool(data.get("stale"))),
-              message=message))
+                                   hasBaseline="changes" in data, count=len(data["plugins"]), stale=bool(data.get("stale"))),
+              message=message + " · showing the cached catalog" if message else ""))
 
 
 def main(args):
     command = args[0] if args else "scan"
+    if command in ("save", "forget") and len(args) == 2:
+        try:
+            emit(dict(favorites=library.set_favorite(args[1], command == "save")))
+        except (OSError, ValueError):
+            emit(dict(error="Could not update saved plugins"))
+            return 1
+        return 0
     if command == "refresh":
         emit(dict(progress="Fetching the store catalog…"))
         try:
             data = store.refresh()
-        except (OSError, URLError, ValueError) as error:
-            scan(message=f"Refresh failed ({type(error).__name__}) · showing the cached catalog")
+        except (OSError, URLError, HTTPException, ValueError) as error:
+            scan(message=f"Refresh failed ({type(error).__name__})")
             return 0
         data["stale"] = False
         return scan(data) or 0

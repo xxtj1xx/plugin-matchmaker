@@ -11,7 +11,7 @@ import re
 from urllib.parse import quote
 
 STORE = "https://plugins.omarchy.org/plugin.html?id="
-VERDICTS = ("fits", "compatible", "nomatch", "wontrun")
+VERDICTS = ("fits", "compatible", "nomatch", "wontrun", "failed")
 # The store's categories (SUBMISSION.md), and where older listings' legacy
 # categories belong.
 CATEGORIES = ("Widgets", "Productivity", "System", "Hardware", "Desktop", "Appearance",
@@ -34,8 +34,13 @@ HARDWARE = re.compile(r"\b(?:fans?|keyboards?|backlight|battery|charg\w*|rgb|led
 PLACES = r"(?:laptops?|notebooks?|machines?|macbooks?|desktops?|computers?|pcs?|owners?)"
 
 
+TERM_WORDS = {}
+
+
 def term(words):
-    return re.compile(r"(?<![\w-])(?:" + words + r")(?![\w])" + STYLE)
+    rx = re.compile(r"\b(?<!-)(?:" + words + r")(?![\w])" + STYLE)
+    TERM_WORDS[rx] = words
+    return rx
 
 
 # --- platform dimensions: a plugin may require one value per dimension ---
@@ -59,7 +64,7 @@ MACHINE = {
     "apple": (term(r"apple silicon|asahi( linux)?|macbooks?( pro| air)?|imac|mac mini|mac pro|mac studio|intel macs?|t2 macs?|apple (?:laptops?|computers?|hardware|macs?)|touch bars?"), r"\bapple\b|macbook|\bimac\b"),
     "msi": (term(r"msi"), r"micro-star|\bmsi\b"),
     "hp": (term(r"hp|omen|victus|elitebook|zbook|spectre x360"), r"\bhp\b|hewlett"),
-    "lenovo": (term(r"thinkpad|lenovo|legion|ideapad|yoga slim"), r"lenovo|thinkpad"),
+    "lenovo": (term(r"thinkpad|lenovo|legion|ideapad|yoga slim|loq"), r"lenovo|thinkpad"),
     "framework": (term(r"framework (?:laptop|13|16|desktop|hardware|microphone)"), r"framework"),
     "asus": (term(r"asus|rog|zenbook|vivobook|tuf gaming|asusctl"), r"\basus"),
     "dell": (term(r"dell|alienware|xps"), r"\bdell\b|alienware"),
@@ -104,6 +109,7 @@ PROVIDES = re.compile(r"\b(?:as|into) an? (?:virtual |bluetooth |wireless |usb )
 COMPARE = re.compile(r"\blike (?:a|an|your|the) [\w']+|\b[\w-]+ (?:screen|display|experience) your [\w-]+ has\b|\byour [\w-]+ has\b")
 # Brands that narrow a device class. (plugin wording, device-name pattern, label)
 BRANDS = {
+    "8bitdo": (term(r"8bitdo"), r"8bitdo", "8BitDo hardware"),
     "airpods": (term(r"airpods"), r"airpods|beats", "AirPods"),
     "galaxy-buds": (term(r"galaxy buds"), r"galaxy buds|buds\d|buds (pro|live|fe)", "Galaxy Buds"),
     "pixel-buds": (term(r"pixel buds"), r"pixel buds", "Pixel Buds"),
@@ -129,7 +135,7 @@ BRANDS = {
     "logitech": (term(r"logitech|solaar"), r"logitech|logi\b|\bmx (master|keys|anywhere)", "Logitech peripherals"),
     "corsair": (term(r"corsair"), r"corsair", "Corsair peripherals"),
     "keychron": (term(r"keychron"), r"keychron", "Keychron keyboards"),
-    "dualsense": (term(r"dualsense|dualshock|playstation controllers?"), r"dualsense|dualshock|wireless controller|playstation", "a PlayStation controller"),
+    "dualsense": (term(r"dualsense|dualshock|playstation controllers?"), r"dualsense|dualshock|playstation", "a PlayStation controller"),
     "xbox": (term(r"xbox controllers?"), r"xbox", "an Xbox controller"),
     "wacom": (term(r"wacom"), r"wacom", "a Wacom tablet"),
     "elgato": (term(r"elgato|stream deck"), r"elgato|stream deck", "Elgato gear"),
@@ -153,6 +159,24 @@ LABEL = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel", "x86_64": "x86_64",
          "asus": "ASUS", "dell": "Dell", "samsung": "Samsung Galaxy Book", "microsoft": "Microsoft Surface",
          "system76": "System76", "tuxedo": "TUXEDO", "razer": "Razer Blade", "acer": "Acer",
          "gigabyte": "Gigabyte", "valve": "Steam Deck", "raspberry": "Raspberry Pi", "huawei": "Huawei or Honor"}
+
+
+def group_filter(patterns):
+    # A single negative result skips all individual patterns in the group.
+    patterns = list(patterns)
+    words = "|".join(TERM_WORDS[p] for p in patterns if p in TERM_WORDS)
+    others = [p.pattern for p in patterns if p not in TERM_WORDS]
+    return re.compile("|".join([term(words).pattern, *others]))
+
+
+ANY_MACHINE = group_filter(rx for rx, _ in MACHINE.values())
+ANY_BRAND = group_filter(rx for rx, _, _ in BRANDS.values())
+ANY_DEVICE = group_filter(rx for rx, _, _ in DEVICES.values())
+ANY_PLATFORM = group_filter(rx for table in (GPU, CPU, ARCH) for pair in table.values() for rx in pair)
+EXTERNAL_POWER = term(r"ups|apcupsd|uninterruptible power suppl(?:y|ies)|tesla|vehicles?|electric cars?|electric bikes?|e-bikes?|solar|inverters?|home batteries|power stations?|siri remote")
+ACCESSORY_POWER = term(r"keyboards?|mice|mouse|trackpads?|trackballs?|watches|smartwatches?|peripherals?|bluetooth devices?|bluetooth batter(?:y|ies)|zmk")
+LENOVO_FAMILY = re.compile(r"\b(?:thinkpad|legion|loq|ideapad|yoga slim)\b")
+THINKPAD_MODEL = re.compile(r"\b(?:[txple]\d{2,3}s?|x1(?: carbon| yoga)?|yoga \d{2,3})(?: gen ?\d+)?\b")
 
 
 def stated(text, name, rx):
@@ -185,7 +209,7 @@ def requirement(text, name, table):
 
 
 def machine_requirement(text, name):
-    if BROADER.search(text) or any(rx.search(text) for rx, _, _ in BRANDS.values()):
+    if not ANY_MACHINE.search(text) or BROADER.search(text) or ANY_BRAND.search(text):
         return None
     hits = {v for v, (rx, _) in MACHINE.items() if rx.search(text)}
     if "raspberry" in hits:
@@ -218,7 +242,7 @@ def brand_label(brand):
 
 def brand_present(inv, brand):
     pattern = BRANDS[brand][1] if brand in BRANDS else r"\b" + re.escape(brand) + r"\b"
-    for name in device_names(inv):
+    for name in device_names(inv) + inv["classes"].get("game-controller", []):
         if re.search(pattern, name, re.I):
             return name
     for dev in inv["usb"]:
@@ -227,7 +251,19 @@ def brand_present(inv, brand):
     return None
 
 
-def verdict(plugin, inv):
+def device_patterns(inv):
+    patterns = []
+    for cls, names in inv["classes"].items():
+        if cls.startswith("gpu-") or cls in ("battery", "bluetooth"):
+            continue
+        for owned in names:
+            words = [w for w in re.findall(r"[a-z0-9][a-z0-9+-]{2,}", owned.lower()) if w not in NOT_BRAND]
+            if len(words) >= 2:
+                patterns.append((owned, [re.compile(r"(?<![\w-])" + re.escape(w) + r"(?![\w-])") for w in words[:2]]))
+    return patterns
+
+
+def verdict(plugin, inv, prepared=None):
     """(verdict, why, matched device, strength) for one catalog plugin.
 
     Strength orders Recommended: 4 names a device you own, 3 a brand, maker
@@ -236,7 +272,7 @@ def verdict(plugin, inv):
     name = plugin["name"].lower()
     text = (plugin["name"] + ": " + plugin["description"]).lower()
     text = re.sub(r"\s+", " ", text)
-    facts = describe(inv)
+    facts, patterns = prepared or (describe(inv), device_patterns(inv))
     arch = facts["arch"]
     on_arm = arch.startswith(("aarch64", "arm"))
     machine_text = " ".join((inv["machine"]["vendor"], inv["machine"]["product"], inv["machine"]["family"])).lower()
@@ -244,7 +280,8 @@ def verdict(plugin, inv):
     satisfied = []
 
     # 1. Architecture.
-    need_arch = requirement(text, name, ARCH)
+    platform = ANY_PLATFORM.search(text)
+    need_arch = platform and requirement(text, name, ARCH)
     need_machine = machine_requirement(text, name)
     if need_machine in ("apple",) and re.search(r"apple silicon|asahi|\bm[1-4]\b", text):
         need_arch = need_arch or "aarch64"
@@ -269,17 +306,30 @@ def verdict(plugin, inv):
             return "nomatch", f"Made for {LABEL[need_machine]} hardware. The machine maker could not be read here.", "", 0
         if not present:
             return "wontrun", f"Made for {LABEL[need_machine]} hardware. This is a {facts['box']}.", "", 0
+        if need_machine == "lenovo":
+            families = LENOVO_FAMILY.findall(text)
+            if families and not any(f in machine_text for f in families):
+                return "nomatch", "The required Lenovo product family was not detected.", "", 0
         satisfied.append(facts["box"])
 
+    if "thinkpad" in text or ("batter" in text and THINKPAD_MODEL.search(name)):
+        models = THINKPAD_MODEL.findall(text if "thinkpad" in text else name)
+        if models and not any(re.search(r"\b" + model + r"\b", machine_text) for model in models):
+            return "nomatch", "Specific model required: " + " or ".join(m.upper() for m in models) + ".", "", 0
+        if models and "only" in text:
+            processors = re.findall(r"\b(?:amd ryzen|intel core) [3579] (?:pro )?[a-z0-9-]*\d[a-z0-9-]*\b", text)
+            if processors and not any(cpu in facts["cpu"].lower() for cpu in processors):
+                return "nomatch", "The required processor model could not be confirmed.", "", 0
+
     # 3. GPU and CPU vendors.
-    need_gpu = requirement(text, name, GPU)
+    need_gpu = platform and requirement(text, name, GPU)
     if need_gpu:
         if not inv.get("gpuKnown"):
             return "nomatch", f"Needs an {LABEL[need_gpu]} GPU. No GPU could be detected here, so this is unconfirmed.", "", 0
         if need_gpu not in vendors:
             return "wontrun", f"Needs an {LABEL[need_gpu]} GPU. This machine has {facts['gpus']}.", "", 0
         satisfied.append(next(g["name"] for g in inv["gpus"] if g["vendor"] == need_gpu))
-    need_cpu = requirement(text, name, CPU)
+    need_cpu = platform and requirement(text, name, CPU)
     if need_cpu and not inv["cpu"]["vendor"]:
         return "nomatch", f"Needs an {LABEL[need_cpu]} processor. The CPU maker could not be read here.", "", 0
     if need_cpu:
@@ -292,26 +342,27 @@ def verdict(plugin, inv):
     elsewhere = ELSEWHERE.search(dev_text)
     if elsewhere and not satisfied:
         return "compatible", f"Talks to {elsewhere.group(0)} elsewhere, which can't be checked from this machine.", "", 0
-    wanted = [k for k, (rx, _, _) in DEVICES.items() if rx.search(dev_text)]
+    wanted = [k for k, (rx, _, _) in DEVICES.items() if rx.search(dev_text)] if ANY_DEVICE.search(dev_text) else []
+    if "battery" in wanted:
+        if EXTERNAL_POWER.search(dev_text):
+            return "nomatch", "External power equipment or vehicle battery not verified.", "", 0
+        if ACCESSORY_POWER.search(dev_text) and not re.search(r"\b(?:laptop|notebook|system|internal) batter", dev_text):
+            wanted.remove("battery")
     if "battery" in wanted and re.search(r"(?<!not a )\b(?:laptops?|notebooks?)(?:'s)? batter|\bfor your laptop\b", dev_text):
         wanted = ["battery"]
     elif "battery" in wanted and any(k in wanted for k in PERIPHERAL):
         wanted.remove("battery")
     primary = wanted[0] if wanted else None
     lead = name + " " + dev_text[len(name) + 2:][:140]
-    brands = [] if BROADER.search(text) else [b for b, (rx, _, _) in BRANDS.items() if rx.search(lead)]
+    brands = [] if not ANY_BRAND.search(lead) or BROADER.search(text) else [b for b, (rx, _, _) in BRANDS.items() if rx.search(lead)]
     if primary == "headphones" and not brands and not BROADER.search(text):
         for word in BUDS.findall(plugin["name"] + " " + plugin["description"]):
             if word.lower() not in NOT_BRAND and not word.lower().startswith(("oma", "omarchy")):
                 brands.append(word)
                 break
-    for cls, names in inv["classes"].items():
-        if cls.startswith("gpu-") or cls in ("battery", "bluetooth"):
-            continue
-        for owned in names:
-            words = [w for w in re.findall(r"[a-z0-9][a-z0-9+-]{2,}", owned.lower()) if w not in NOT_BRAND]
-            if len(words) >= 2 and all(re.search(r"(?<![\w-])" + re.escape(w) + r"(?![\w-])", text) for w in words[:2]):
-                return "fits", f"Made for {owned}, which is paired or plugged in here.", owned, 4
+    for owned, words in (() if brands else patterns):
+        if all(rx.search(text) for rx in words):
+            return "fits", f"Made for {owned}, which is paired or plugged in here.", owned, 4
     if brands:
         for brand in brands:
             found = brand_present(inv, brand)
@@ -351,12 +402,18 @@ def verdict(plugin, inv):
 def match(catalog, inv):
     results = []
     counts = dict.fromkeys(VERDICTS, 0)
+    prepared = describe(inv), device_patterns(inv)
     for plugin in catalog:
-        v, why, device, strength = verdict(plugin, inv)
+        v, why, device, strength = verdict(plugin, inv, prepared)
+        hardware = v
+        status, compat = plugin.get("status", ""), plugin.get("compat", "")
+        if status.casefold() == "compatibility failed":
+            v, strength = "failed", 0
         counts[v] += 1
-        results.append(dict(id=plugin["id"], name=plugin["name"], author=plugin.get("author", ""),
+        results.append(dict(hardware=hardware, status=status, compat=compat, id=plugin["id"], name=plugin["name"], author=plugin.get("author", ""),
                             description=plugin["description"][:240], category=category(plugin.get("category", "")),
                             verdict=v, why=why, device=device, strength=strength, url=STORE + quote(plugin["id"], safe="")))
     order = {v: i for i, v in enumerate(VERDICTS)}
-    results.sort(key=lambda r: (order[r["verdict"]], -r["strength"], r["name"].lower()))
+    results.sort(key=lambda r: (order[r["verdict"]], -r["strength"],
+                                r["compat"] == "needs-fixes", r["name"].lower()))
     return dict(results=results, counts=counts, categories=list(CATEGORIES))

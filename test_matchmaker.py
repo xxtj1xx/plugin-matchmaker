@@ -143,10 +143,47 @@ class MatcherTests(unittest.TestCase):
             v, why, device, _ = self.judge("fx.generic", machine(name))
             self.assertEqual((v, why, device), ("compatible", "No hardware requirement stated.", ""))
 
+    def test_battery_scope_and_model(self):
+        inv = machine("intel-laptop-earbuds")
+        for name in ("Tesla", "UPS (NUT)", "T480 Batteries", "ZMK keyboard", "Solar inverter"):
+            with self.subTest(name):
+                description = "ThinkPad T480 batteries" if name.startswith("T480") else "Battery monitor"
+                self.assertNotEqual(matcher.verdict(dict(name=name, description=description), inv)[0], "fits")
+        self.assertEqual(matcher.verdict(dict(name="Power", description="Laptop battery health"), inv)[0], "fits")
+        inv["machine"]["product"] = "ThinkPad T480"
+        self.assertEqual(matcher.verdict(dict(name="T480 Batteries", description="ThinkPad T480 batteries"), inv)[0], "fits")
+
+    def test_thinkpad_model_and_generation(self):
+        inv = machine("intel-laptop-earbuds")
+        yoga = dict(name="Yoga 260 Fold", description="Tablet mode for the Lenovo ThinkPad Yoga 260")
+        self.assertEqual(matcher.verdict(yoga, inv)[0], "nomatch")
+        row = dict(name="Power Center", description="Power center for ThinkPad T14 Gen 1 with AMD Ryzen 7 PRO 4750U only.")
+        self.assertEqual(matcher.verdict(row, inv)[0], "nomatch")
+        inv["machine"].update(product="ThinkPad T14 Gen 1", family="ThinkPad T14")
+        self.assertEqual(matcher.verdict(row, inv)[0], "nomatch")
+        inv["cpu"].update(vendor="amd", model="AMD Ryzen 7 PRO 4750U")
+        self.assertEqual(matcher.verdict(row, inv)[0], "fits")
+        inv["machine"]["product"] = "ThinkPad T14 Gen 2"
+        self.assertEqual(matcher.verdict(row, inv)[0], "nomatch")
+
+    def test_same_maker_different_family(self):
+        inv = machine("intel-laptop-earbuds")
+        row = dict(name="Legion Control", description="Power modes for Lenovo Legion and LOQ laptops")
+        self.assertEqual(matcher.verdict(row, inv)[0], "nomatch")
+        inv["machine"].update(product="Legion 5", family="Legion")
+        self.assertEqual(matcher.verdict(row, inv)[0], "fits")
+
+    def test_controller_brand(self):
+        inv = machine("desktop-nvidia-no-bluetooth")
+        row = dict(name="8BitDo Retro", description="Game controller")
+        self.assertEqual(matcher.verdict(row, inv)[0], "nomatch")
+        inv["classes"]["game-controller"].append("8BitDo Pro")
+        self.assertEqual(matcher.verdict(row, inv)[0], "fits")
+
     def test_empty_catalog(self):
         result = matcher.match([], machine("intel-laptop-earbuds"))
         self.assertEqual(result["results"], [])
-        self.assertEqual(result["counts"], dict(fits=0, compatible=0, nomatch=0, wontrun=0))
+        self.assertEqual(result["counts"], dict(fits=0, compatible=0, nomatch=0, wontrun=0, failed=0))
 
     def test_every_verdict_has_a_reason_and_store_link(self):
         for name in ("intel-laptop-earbuds", "intel-laptop-no-earbuds", "desktop-nvidia-no-bluetooth", "mac-arm"):
@@ -229,6 +266,17 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(inv["battery"])
         self.assertEqual(len(inv["usb"]), 1)  # root hub skipped
 
+    def test_unpaired_bluetooth_device_does_not_count(self):
+        commands = {"bluetoothctl list": "Controller ABC", "bluetoothctl devices Paired": "",
+                    "bluetoothctl devices": "Device AA:BB:CC:DD:EE:FF Headphones"}
+        self.assertEqual(inventory.Probe(runner=self.runner(commands)).bluetooth()["devices"], [])
+
+    def test_pointer_with_js_handler(self):
+        devices = ('N: Name="libvirtualhid Mouse (Absolute)"\nH: Handlers=event2 js0\nB: KEY=1f0000 0 0 0 0\n\n'
+                   'N: Name="USB Gamepad"\nH: Handlers=event3 js1\nB: KEY=1000000000000 0 0 0 0\n')
+        root = self.tree({"proc/bus/input/devices": devices})
+        self.assertEqual(inventory.Probe(root).inputs()["joysticks"], ["USB Gamepad"])
+
     def test_desktop_without_bluetooth_battery_or_tools(self):
         root = self.tree({
             "proc/cpuinfo": "vendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 9 7950X\n",
@@ -285,7 +333,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(ids.count("fx.generic"), 1)
         long = json.dumps(dict(plugins=[dict(id="x.long", name="N" * 500, description="d\x00" * 900, tags="no")]))
         record = store.parse(long.encode())["plugins"][0]
-        self.assertEqual((len(record["name"]), len(record["description"]), record["tags"]), (80, 400, []))
+        self.assertEqual((len(record["name"]), len(record["description"]), record["tags"]), (80, 399, []))
         self.assertNotIn("\x00", record["description"])
         with self.assertRaises(ValueError):
             store.parse(b'{"plugins": "nope"}')
@@ -317,6 +365,20 @@ class StoreTests(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError, "timed out"):
                 store.fetch(opener=lambda req, timeout: Drip(b'{"plugins":[]}'))
         self.assertEqual(now, 60)
+
+    def test_store_failure_and_compatibility_survive_cache(self):
+        records = [dict(id=str(i), name="Laptop battery", status=status,
+                        omarchyCompat={"status": "needs-fixes"})
+                   for i, status in enumerate(["Compatibility failed", "Manual setup"])]
+        data = store.parse(json.dumps(dict(plugins=records)).encode())
+        store.save(self.cache, data)
+        rows = store.load(self.cache)["plugins"]
+        self.assertEqual(rows, data["plugins"])
+        result = matcher.match(rows, machine("intel-laptop-earbuds"))
+        self.assertEqual(result["counts"]["failed"], 1)
+        self.assertEqual(result["counts"]["fits"], 1)
+        self.assertEqual(result["results"][-1]["hardware"], "fits")
+        self.assertEqual(result["results"][0]["compat"], "needs-fixes")
 
     def test_oversized_cache_is_missing(self):
         store.save(self.cache, dict(schema=store.SCHEMA, fetched=1, plugins=[]))
@@ -396,6 +458,16 @@ class PanelContractTests(unittest.TestCase):
         self.assertEqual(lines[0], dict(progress="Fetching the store catalog…"))
         self.assertIn("Refresh failed", lines[-1]["message"])
         self.assertEqual(lines[-1]["catalog"]["count"], len(data["plugins"]))
+
+    def test_incomplete_response_and_empty_cache(self):
+        from http.client import IncompleteRead
+        with patch.object(store, "refresh", side_effect=IncompleteRead(b"")):
+            result = self.run_cli("refresh")[-1]
+            self.assertIn("No catalog cached", result["message"])
+            self.assertNotIn("showing the cached", result["message"])
+            result = self.run_cli("refresh", cached=dict(fetched=1, plugins=catalog()))[-1]
+            self.assertIn("showing the cached", result["message"])
+            self.assertTrue(result["results"])
 
     def test_no_bluetooth_summary(self):
         hardware, _ = self.run_cli("scan", inv="desktop-nvidia-no-bluetooth")

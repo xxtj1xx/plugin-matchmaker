@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
+import time
 
 # PCI vendor ids for display controllers.
 PCI_VENDORS = {"8086": "intel", "10de": "nvidia", "1002": "amd", "1022": "amd",
@@ -180,14 +182,18 @@ class Probe:
         if listing is None or not listing.strip():
             return dict(available=False, devices=[])
         out = self.run(["bluetoothctl", "devices", "Paired"])
-        if out is None or not out.strip():
-            out = self.run(["bluetoothctl", "devices"]) or ""
+        if out is None:
+            out = self.run(["bluetoothctl", "paired-devices"]) or ""
+        deadline = time.monotonic() + 5
         devices = []
         for line in out.splitlines()[:LIMIT]:
             m = re.match(r"Device ([0-9A-F:]{17}) (.*)", line.strip())
             if not m:
                 continue
-            info = self.run(["bluetoothctl", "info", m.group(1)], timeout=2) or ""
+            remaining = deadline - time.monotonic()
+            info = ""
+            if remaining > 0:
+                info = self.run(["bluetoothctl", "info", m.group(1)], timeout=min(2, remaining)) or ""
             icon = re.search(r"^\s*Icon: (\S+)", info, re.M)
             cod = re.search(r"^\s*Class: (0x[0-9a-f]+)", info, re.M)
             kind = BT_ICONS.get(icon.group(1) if icon else "", "")
@@ -205,7 +211,18 @@ class Probe:
             handlers = re.search(r"^H: Handlers=(.*)", block, re.M)
             name = clean(name.group(1)) if name else ""
             if handlers and re.search(r"\bjs\d+", handlers.group(1)):
-                result["joysticks"].append(name)
+                # Absolute pointers can expose a js handler. BTN_JOYSTICK
+                # and BTN_GAMEPAD occupy bits 0x120 through 0x13f.
+                keys = re.search(r"^B: KEY=([a-fA-F0-9 ]+)$", block, re.M)
+                buttons = 0
+                if keys:
+                    for word in keys.group(1).split():
+                        buttons = (buttons << (64 if sys.maxsize > 2**32 else 32)) | int(word, 16)
+                game_buttons = (buttons >> 0x120) & 0xffffffff
+                pointer = re.search(r"mouse|pointer|touchpad|touchscreen", name, re.I)
+                if game_buttons or (not pointer and (not keys or re.search(
+                        r"gamepad|controller|joystick|steering wheel|flight stick", name, re.I))):
+                    result["joysticks"].append(name)
             if re.search(r"\b(pen|stylus|wacom)\b", name, re.I):
                 result["pens"].append(name)
             if re.search(r"tablet mode", name, re.I):
